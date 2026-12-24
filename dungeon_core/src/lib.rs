@@ -386,31 +386,126 @@ pub fn new_game(difficulty: DifficultyParameters, rng: &mut impl rand::Rng) -> G
     }
 }
 
-// #[test]
-// fn test() {
-//     let mut rng = rand::rng();
-//     let grid = generate_grid(&mut rng);
-//     let skeletons = generate_skeletons(&grid, MEDIUM, &mut rng);
-//     // let coins = generate_coins(&grid, &skeletons, &mut rng);
-//     let player = spawn_player(&grid, &skeletons, &coins, &mut rng);
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::{SeedableRng, rngs::StdRng};
 
-//     for (y, row) in grid.iter().enumerate() {
-//         let line: String = row.iter().enumerate().map(|(x, t)| {
-//             let pos = (x as u8, y as u8);
-//             if pos == player { 'P' }
-//             else if skeletons.contains(&pos) { 'S' }
-//             else if coins.contains(&pos) { 'C' }
-//             else {
-//                 match t {
-//                     TileType::Wall => 'W',
-//                     TileType::Floor => '.',
-//                     TileType::Obstacle => 'O',
-//                 }
-//             }
-//         }).collect();
-//         println!("{}", line);
-//     }
-//     println!("Player: {:?}", player);
-//     println!("Skeletons: {:?}", skeletons);
-//     println!("Coins: {:?}", coins);
-// }
+    /// Short enough that no skeleton moves during a single tick.
+    const FRAME: Duration = Duration::from_millis(16);
+
+    fn rng() -> StdRng {
+        StdRng::seed_from_u64(42)
+    }
+
+    /// An obstacle-free room, so each test controls exactly where things are.
+    fn game(player: (u8, u8), skeletons: &[(u8, u8)], coins: &[(u8, u8)]) -> Game {
+        let grid: Vec<Vec<TileType>> = (0..GRID_HEIGHT)
+            .map(|y| {
+                (0..GRID_WIDTH)
+                    .map(|x| {
+                        if x == 0 || x == GRID_WIDTH - 1 || y == 0 || y == GRID_HEIGHT - 1 {
+                            TileType::Wall
+                        } else {
+                            TileType::Floor
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        Game {
+            difficulty: MEDIUM,
+            player_position: player,
+            skeleton_positions: skeletons.to_vec(),
+            skeleton_move_accumulator: Duration::ZERO,
+            coin_positions: coins.to_vec(),
+            lives_left: MEDIUM.lives,
+            time_left: Duration::from_secs(TIMER),
+            path_map: build_map(&grid),
+            grid,
+            score: 0,
+        }
+    }
+
+    #[test]
+    fn walls_and_obstacles_block_the_player() {
+        let state = tick(game((1, 1), &[], &[(9, 9)]), Input::Up, FRAME, &mut rng()).unwrap();
+        assert_eq!(state.player_position, (1, 1));
+
+        let mut blocked = game((5, 5), &[], &[(9, 9)]);
+        blocked.grid[5][6] = TileType::Obstacle;
+        let state = tick(blocked, Input::Right, FRAME, &mut rng()).unwrap();
+        assert_eq!(state.player_position, (5, 5));
+    }
+
+    #[test]
+    fn collecting_a_coin_scores_and_removes_it() {
+        let start = game((5, 5), &[], &[(6, 5), (9, 9)]);
+        let state = tick(start, Input::Right, FRAME, &mut rng()).unwrap();
+        assert_eq!(state.score, COIN_VALUE);
+        assert_eq!(state.coin_positions, vec![(9, 9)]);
+    }
+
+    #[test]
+    fn clearing_the_board_pays_a_bonus_and_deals_new_coins() {
+        let start = game((5, 5), &[], &[(6, 5)]);
+        let state = tick(start, Input::Right, FRAME, &mut rng()).unwrap();
+        assert_eq!(state.score, COIN_VALUE + CLEAR_BOARD_BONUS);
+        assert_eq!(state.coin_positions.len(), COINS_PER_BOARD);
+        assert!(!state.coin_positions.contains(&state.player_position));
+    }
+
+    #[test]
+    fn touching_a_skeleton_costs_a_life_and_respawns_away_from_it() {
+        let start = game((5, 5), &[(6, 5)], &[(9, 9)]);
+        let state = tick(start, Input::Right, FRAME, &mut rng()).unwrap();
+        assert_eq!(state.lives_left, MEDIUM.lives - 1);
+        let (x, y) = state.player_position;
+        assert!(x.abs_diff(6) + y.abs_diff(5) >= MIN_DISTANCE);
+    }
+
+    #[test]
+    fn losing_the_last_life_ends_the_round() {
+        let mut start = game((5, 5), &[(6, 5)], &[(9, 9)]);
+        start.lives_left = 1;
+        assert!(tick(start, Input::Right, FRAME, &mut rng()).is_none());
+    }
+
+    #[test]
+    fn running_out_of_time_ends_the_round() {
+        let mut start = game((5, 5), &[], &[(9, 9)]);
+        start.time_left = FRAME;
+        assert!(tick(start, Input::None, FRAME, &mut rng()).is_none());
+    }
+
+    #[test]
+    fn a_skeleton_in_range_steps_closer() {
+        let mut state = game((5, 5), &[(8, 5)], &[(9, 9)]);
+        move_skeletons(&mut state, (5, 5), &mut rng());
+        assert_eq!(state.skeleton_positions, vec![(7, 5)]);
+    }
+
+    #[test]
+    fn every_coin_in_generated_levels_is_reachable() {
+        for seed in 0..20 {
+            let mut rng = StdRng::seed_from_u64(seed);
+            let state = new_game(HARD, &mut rng);
+            for coin in &state.coin_positions {
+                assert!(
+                    state.path_map[&state.player_position].contains_key(coin),
+                    "seed {seed}: coin {coin:?} is unreachable"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_same_seed_gives_the_same_level() {
+        let a = new_game(HARD, &mut rng());
+        let b = new_game(HARD, &mut rng());
+        assert_eq!(a.player_position, b.player_position);
+        assert_eq!(a.skeleton_positions, b.skeleton_positions);
+        assert_eq!(a.coin_positions, b.coin_positions);
+        assert!(a.grid == b.grid);
+    }
+}

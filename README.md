@@ -135,9 +135,8 @@ cargo clippy
 
 ## Roadmap
 
-- [ ] Unit tests covering collision, scoring, and win/lose conditions in
-      `dungeon_core` (the crate is headless-testable by design — this is the
-      next priority).
+- [x] Unit tests covering collision, scoring, and win/lose conditions in
+      `dungeon_core`.
 - [x] Seed the RNG from an optional CLI arg (random otherwise) and print it, so
       any playthrough can be replayed exactly.
 - [ ] A reinforcement-learning agent that drives `tick()` directly, training
