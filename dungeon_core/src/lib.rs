@@ -306,6 +306,8 @@ pub fn tick(
     }
 
     let mut player_pos = state.player_position;
+    let player_from = player_pos;
+    let skeletons_from = state.skeleton_positions.clone();
 
     state.skeleton_move_accumulator += delta;
     let move_interval = Duration::from_secs_f32(1.0 / state.difficulty.skeleton_speed);
@@ -327,7 +329,13 @@ pub fn tick(
     ) {
         state.player_position = player_pos;
     }
-    if state.skeleton_positions.contains(&state.player_position) {
+    // Swapping tiles with a skeleton counts as touching it, even though the two
+    // never end a tick on the same tile.
+    let swapped = skeletons_from
+        .iter()
+        .zip(&state.skeleton_positions)
+        .any(|(from, to)| *from == state.player_position && *to == player_from && from != to);
+    if swapped || state.skeleton_positions.contains(&state.player_position) {
         state.lives_left = state.lives_left.saturating_sub(1);
         if state.lives_left == 0 {
             return None;
@@ -462,6 +470,13 @@ mod tests {
         assert_eq!(state.lives_left, MEDIUM.lives - 1);
         let (x, y) = state.player_position;
         assert!(x.abs_diff(6) + y.abs_diff(5) >= MIN_DISTANCE);
+    }
+
+    #[test]
+    fn walking_through_a_chasing_skeleton_costs_a_life() {
+        let start = game((5, 5), &[(6, 5)], &[(9, 9)]);
+        let state = tick(start, Input::Right, Duration::from_secs(1), &mut rng()).unwrap();
+        assert_eq!(state.lives_left, MEDIUM.lives - 1);
     }
 
     #[test]
